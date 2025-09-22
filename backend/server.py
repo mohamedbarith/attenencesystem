@@ -184,7 +184,7 @@ class AttendanceRecord(BaseModel):
     student_id: str
     student_name: str
     student_roll_number: str
-    date: date = Field(default_factory=lambda: datetime.now(timezone.utc).date())
+    date: str = Field(default_factory=lambda: datetime.now(timezone.utc).date().isoformat())
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     status: str = "Present"
     confidence: float = 0.0
