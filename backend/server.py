@@ -1,5 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import FastAPI, APIRouter, HTTPException, UploadFile, File, Form
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -16,8 +15,6 @@ import mediapipe as mp
 import base64
 from PIL import Image
 import io
-import bcrypt
-import jwt
 from io import BytesIO
 import json
 
@@ -34,12 +31,6 @@ app = FastAPI()
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
-
-# JWT Secret
-JWT_SECRET = os.environ.get('JWT_SECRET', 'your-secret-key-change-in-production')
-
-# Security
-security = HTTPBearer()
 
 # MediaPipe Face Detection
 mp_face_detection = mp.solutions.face_detection
@@ -74,29 +65,6 @@ def parse_from_mongo(item):
                 except:
                     pass
     return item
-
-def create_jwt_token(data: dict):
-    return jwt.encode(data, JWT_SECRET, algorithm="HS256")
-
-def verify_jwt_token(token: str):
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-        return payload
-    except jwt.ExpiredSignatureError:
-        return None
-    except jwt.InvalidTokenError:
-        return None
-
-async def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    token = credentials.credentials
-    payload = verify_jwt_token(token)
-    if payload is None:
-        raise HTTPException(status_code=401, detail="Invalid authentication credentials")
-    
-    admin = await db.admins.find_one({"id": payload["admin_id"]})
-    if admin is None:
-        raise HTTPException(status_code=401, detail="Admin not found")
-    return admin
 
 def extract_face_features(image):
     """Extract face features using MediaPipe and OpenCV"""
@@ -153,20 +121,6 @@ def compare_faces(features1, features2, threshold=0.7):
     return correlation > threshold
 
 # Models
-class Admin(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    username: str
-    password_hash: str
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-class AdminCreate(BaseModel):
-    username: str
-    password: str
-
-class AdminLogin(BaseModel):
-    username: str
-    password: str
-
 class Student(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name: str
@@ -195,42 +149,12 @@ class AttendanceResponse(BaseModel):
     student: Optional[dict] = None
     confidence: float = 0.0
 
-# Auth Routes
-@api_router.post("/auth/register")
-async def register_admin(admin_data: AdminCreate):
-    # Check if admin already exists
-    existing_admin = await db.admins.find_one({"username": admin_data.username})
-    if existing_admin:
-        raise HTTPException(status_code=400, detail="Admin already exists")
-    
-    # Hash password
-    password_hash = bcrypt.hashpw(admin_data.password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-    
-    admin = Admin(username=admin_data.username, password_hash=password_hash)
-    admin_dict = prepare_for_mongo(admin.dict())
-    
-    await db.admins.insert_one(admin_dict)
-    return {"message": "Admin registered successfully", "admin_id": admin.id}
-
-@api_router.post("/auth/login")
-async def login_admin(admin_data: AdminLogin):
-    admin = await db.admins.find_one({"username": admin_data.username})
-    if not admin:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    
-    if not bcrypt.checkpw(admin_data.password.encode('utf-8'), admin['password_hash'].encode('utf-8')):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    
-    token = create_jwt_token({"admin_id": admin['id']})
-    return {"access_token": token, "token_type": "bearer"}
-
 # Student Management Routes
 @api_router.post("/students", response_model=Student)
 async def create_student(
     name: str = Form(...),
     roll_number: str = Form(...),
-    face_image: UploadFile = File(...),
-    current_admin=Depends(get_current_admin)
+    face_image: UploadFile = File(...)
 ):
     # Check if student already exists
     existing_student = await db.students.find_one({"roll_number": roll_number})
@@ -257,19 +181,19 @@ async def create_student(
     return student
 
 @api_router.get("/students", response_model=List[Student])
-async def get_students(current_admin=Depends(get_current_admin)):
+async def get_students():
     students = await db.students.find({"is_active": True}).to_list(1000)
     return [Student(**parse_from_mongo(student)) for student in students]
 
 @api_router.get("/students/{student_id}", response_model=Student)
-async def get_student(student_id: str, current_admin=Depends(get_current_admin)):
+async def get_student(student_id: str):
     student = await db.students.find_one({"id": student_id, "is_active": True})
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
     return Student(**parse_from_mongo(student))
 
 @api_router.delete("/students/{student_id}")
-async def delete_student(student_id: str, current_admin=Depends(get_current_admin)):
+async def delete_student(student_id: str):
     result = await db.students.update_one(
         {"id": student_id},
         {"$set": {"is_active": False}}
@@ -357,10 +281,7 @@ async def mark_attendance(face_image: UploadFile = File(...)):
         return AttendanceResponse(success=False, message="Student not recognized")
 
 @api_router.get("/attendance", response_model=List[AttendanceRecord])
-async def get_attendance(
-    date_filter: Optional[str] = None,
-    current_admin=Depends(get_current_admin)
-):
+async def get_attendance(date_filter: Optional[str] = None):
     query = {}
     if date_filter:
         try:
@@ -373,7 +294,7 @@ async def get_attendance(
     return [AttendanceRecord(**parse_from_mongo(record)) for record in attendance_records]
 
 @api_router.get("/attendance/stats")
-async def get_attendance_stats(current_admin=Depends(get_current_admin)):
+async def get_attendance_stats():
     today = datetime.now(timezone.utc).date().isoformat()
     
     # Count today's attendance
